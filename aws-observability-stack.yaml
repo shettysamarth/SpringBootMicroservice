@@ -1,0 +1,179 @@
+# AWS Observability Stack Setup Guide
+# This file documents the AWS services and configurations needed
+
+# ============================================================
+# 1. AWS MANAGED PROMETHEUS (AMP) - Metrics Collection
+# ============================================================
+
+# Step 1: Create AMP Workspace
+# aws amp create-workspace --alias spring-boot-demo --region us-east-1
+
+# Step 2: Create service account for Prometheus scraper (if using EKS)
+# This allows Prometheus running in EKS to scrape your pods and send to AMP
+
+---
+# Prometheus scraper configuration for AMP
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 30s
+      external_labels:
+        cluster: spring-boot-demo
+        environment: production
+    
+    remote_write:
+      - url: https://aps-workspaces.<REGION>.amazonaws.com/workspaces/<WORKSPACE-ID>/api/v1/remote_write
+        queue_config:
+          max_samples_per_send: 1000
+          max_shards: 200
+          capacity: 2500
+        sigv4:
+          region: us-east-1
+    
+    scrape_configs:
+      - job_name: 'spring-boot-app'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - default
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: spring-boot-demo
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+
+---
+# ============================================================
+# 2. AWS MANAGED GRAFANA (AMG) - Visualization
+# ============================================================
+
+# Step 1: Create AMG workspace
+# aws grafana create-workspace \
+#   --workspace-name spring-boot-demo \
+#   --authentication-providers AWS_SSO \
+#   --permission-type SERVICE_MANAGED \
+#   --workspace-data-sources PROMETHEUS
+
+# Step 2: Add AMP as data source in Grafana
+# - Workspace URL: https://g-xxxxx.grafana-workspace.<region>.amazonaws.com
+# - Add AMP data source pointing to your workspace
+# - Import Dashboard 4701 (JVM Micrometer)
+
+---
+# ============================================================
+# 3. CLOUDWATCH LOGS - Log Aggregation
+# ============================================================
+
+# EKS pods automatically send logs to CloudWatch if configured with:
+# - Fluent Bit DaemonSet or
+# - AWS for Fluent Bit
+# - CloudWatch Container Insights
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aws-logging
+  namespace: aws-observability
+data:
+  output.conf: |
+    [OUTPUT]
+        Name cloudwatch_logs
+        Match *
+        region us-east-1
+        log_group_name /aws/eks/spring-boot-demo
+        log_stream_prefix from-fluent-bit-
+        auto_create_group true
+
+---
+# ============================================================
+# 4. AWS X-RAY - Distributed Tracing
+# ============================================================
+
+# Deploy X-Ray daemon as sidecar or DaemonSet
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: xray-daemon
+  namespace: default
+spec:
+  selector:
+    matchLabels:
+      app: xray-daemon
+  template:
+    metadata:
+      labels:
+        app: xray-daemon
+    spec:
+      containers:
+      - name: xray-daemon
+        image: public.ecr.aws/xray/aws-xray-daemon:latest
+        ports:
+        - containerPort: 2000
+          protocol: UDP
+          name: xray-ingest
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            memory: 128Mi
+            cpu: 100m
+
+---
+# ============================================================
+# 5. CLOUDWATCH ALARMS - Alerting
+# ============================================================
+
+# Sample CloudWatch Alarm for high CPU
+# aws cloudwatch put-metric-alarm \
+#   --alarm-name spring-boot-high-cpu \
+#   --alarm-description "Alert when CPU exceeds 80%" \
+#   --metric-name CPUUtilization \
+#   --namespace AWS/ECS \
+#   --statistic Average \
+#   --period 300 \
+#   --threshold 80 \
+#   --comparison-operator GreaterThanThreshold \
+#   --evaluation-periods 2 \
+#   --alarm-actions arn:aws:sns:us-east-1:123456789012:alerts
+
+---
+# ============================================================
+# 6. CLOUDWATCH INSIGHTS - Log Analysis
+# ============================================================
+
+# Sample CloudWatch Insights queries:
+
+# Query 1: Error rate in last hour
+# fields @timestamp, message, level
+# | filter level = "ERROR"
+# | stats count() by bin(5m)
+
+# Query 2: API response times
+# fields @timestamp, message
+# | filter message like /api/hello/
+# | stats avg(duration), max(duration), pct(duration, 95) by bin(1m)
+
+# Query 3: Most common exceptions
+# fields @timestamp, message, exception
+# | filter level = "ERROR"
+# | stats count() by exception
+# | sort count desc
+# | limit 10
+

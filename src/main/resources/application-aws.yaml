@@ -1,0 +1,63 @@
+# AWS-specific configuration profile
+# Use with: java -jar app.jar --spring.profiles.active=aws
+
+spring:
+  application:
+    name: demo
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+server:
+  port: 8080
+  shutdown: graceful
+
+# Logging configuration for CloudWatch
+logging:
+  level:
+    root: INFO
+    com.example.demo: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
+  
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,env,xray
+  endpoint:
+    health:
+      show-details: always
+      probes:
+        enabled: true
+  
+  # Metrics configuration
+  metrics:
+    export:
+      # Prometheus for AWS Managed Prometheus (AMP)
+      prometheus:
+        enabled: true
+      
+      # CloudWatch Metrics (optional - dual publishing)
+      cloudwatch2:
+        enabled: false  # Set to true if you want to send to CloudWatch Metrics too
+        namespace: SpringBoot/Demo
+        batchSize: 20
+        step: 1m
+    
+    tags:
+      application: ${spring.application.name}
+      environment: ${ENVIRONMENT:production}
+      region: ${AWS_REGION:us-east-1}
+  
+  # Distributed tracing with X-Ray
+  tracing:
+    sampling:
+      probability: 1.0  # Sample 100% in dev, reduce to 0.1 (10%) in prod
+
+# AWS X-Ray configuration
+aws:
+  xray:
+    enabled: true
+    context-missing: LOG_ERROR
+    daemon-address: 127.0.0.1:2000  # Default X-Ray daemon address
+

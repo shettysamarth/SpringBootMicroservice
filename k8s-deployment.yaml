@@ -1,0 +1,88 @@
+# Kubernetes Deployment Example with Graceful Shutdown
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spring-boot-demo
+  labels:
+    app: spring-boot-demo
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: spring-boot-demo
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0  # Zero-downtime deployment
+  template:
+    metadata:
+      labels:
+        app: spring-boot-demo
+      annotations:
+        # Prometheus scraping annotations
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8080"
+    spec:
+      containers:
+      - name: spring-boot-demo
+        image: demo:latest
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        
+        # Liveness Probe - Is the app running?
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        
+        # Readiness Probe - Is the app ready to receive traffic?
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        
+        # Resource limits
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        
+        # Graceful shutdown configuration
+        lifecycle:
+          preStop:
+            exec:
+              # Wait a bit before sending SIGTERM to allow deregistration from service mesh
+              command: ["/bin/sh", "-c", "sleep 10"]
+      
+      # Kubernetes waits this long after SIGTERM before SIGKILL
+      terminationGracePeriodSeconds: 40  # Should be > spring.lifecycle.timeout-per-shutdown-phase (30s)
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spring-boot-demo
+spec:
+  selector:
+    app: spring-boot-demo
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 8080
+  type: LoadBalancer
+

@@ -1,0 +1,107 @@
+# Production configuration with optimized metrics
+# Use with: java -jar app.jar --spring.profiles.active=production
+
+spring:
+  application:
+    name: demo
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+server:
+  port: 8080
+  shutdown: graceful
+
+# Logging - reduced verbosity for production
+logging:
+  level:
+    root: INFO
+    com.example.demo: INFO  # No DEBUG in production
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Expose only necessary endpoints
+        include: health,metrics,prometheus
+        exclude: env,beans,configprops  # Hide sensitive info
+  
+  endpoint:
+    health:
+      show-details: when-authorized  # Don't expose details publicly
+      probes:
+        enabled: true
+  
+  # METRICS CONTROL - This is key!
+  metrics:
+    # Enable/Disable specific metric groups
+    enable:
+      # JVM Metrics (choose what you need)
+      jvm.memory: true
+      jvm.gc: true
+      jvm.threads: true
+      jvm.classes: false         # Disable class loading metrics
+      jvm.buffer: false          # Disable buffer pool metrics
+      
+      # System Metrics
+      system.cpu: true
+      process.uptime: true
+      process.cpu: true
+      process.files: false       # Disable file descriptor metrics
+      
+      # HTTP Metrics
+      http.server.requests: true
+      
+      # Tomcat Metrics
+      tomcat.sessions: false     # Disable if not using sessions
+      tomcat.threads: true
+      
+      # Disk Metrics
+      disk: true
+      
+      # Logback Metrics
+      logback.events: true
+    
+    # Distribution (Histogram) settings - Controls memory usage
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true  # Enable histograms for latency
+      percentiles:
+        http.server.requests: 0.5, 0.95, 0.99  # P50, P95, P99
+      slo:
+        http.server.requests: 100ms, 500ms, 1s  # Service Level Objectives
+    
+    # TAGS - Control cardinality (VERY IMPORTANT!)
+    tags:
+      application: ${spring.application.name}
+      environment: production
+      region: ${AWS_REGION:us-east-1}
+    
+    # Common tags to add to all metrics
+    # Be careful - high cardinality = more metrics = higher cost!
+    
+    # Prometheus export settings
+    export:
+      prometheus:
+        enabled: true
+        step: 1m              # Scrape interval (default: 1 minute)
+        descriptions: false   # Disable metric descriptions to reduce payload
+        histogram-flavor: prometheus  # Use Prometheus native histograms
+    
+    # Web settings
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+            percentiles: 0.95, 0.99  # Only track P95 and P99
+        max-uri-tags: 100     # Limit unique URIs tracked (prevent explosion)
+      client:
+        request:
+          autotime:
+            enabled: false    # Disable if not using WebClient
+
+# Additional cost optimization
+spring:
+  jmx:
+    enabled: false  # Disable JMX if not needed (reduces overhead)
+
